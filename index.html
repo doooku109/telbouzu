@@ -77,7 +77,7 @@
 
 <h2>物件別の収支・キャッシュフロー</h2>
 <div class="panel">
-  <div style="height:260px;"><canvas id="cfChart"></canvas></div>
+  <div style="height:300px;"><canvas id="cfChart"></canvas></div>
 </div>
 <div class="pl-cards" id="propertyPlCards" style="margin-top:10px;"></div>
 <div class="note">簡易キャッシュフロー = 年間家賃 − 年間返済(元利)。共通経費・法人税は物件ごとに按分していないため、ポートフォリオ全体の手残りは上のサマリーを参照してください。</div>
@@ -92,7 +92,7 @@
 <h2>物件一覧（数値を編集して保存できます）</h2>
 <table id="propTable"><thead><tr>
   <th class="l">物件名</th><th class="l">区分</th><th>月額家賃</th><th>稼働</th><th>売却検討</th>
-  <th>借入残高</th><th>金利%</th><th>固定終了</th><th>償却簿価(自動)</th><th></th>
+  <th>借入残高</th><th>金利%</th><th>固定終了</th><th>固定資産税(年間)</th><th>償却簿価(自動)</th><th></th>
 </tr></thead><tbody id="propBody"></tbody></table>
 
 <h2>個別物件の売却シミュレーション</h2>
@@ -242,7 +242,9 @@ function drawBarChart(canvas, labels, data) {
   const ctx = canvas.getContext('2d');
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, w, h);
-  const padding = { top: 10, right: 10, bottom: 34, left: 10 };
+  // more bottom room for angled labels, especially on narrow (mobile) screens
+  const narrow = w < 500;
+  const padding = { top: 10, right: 6, bottom: narrow ? 66 : 46, left: 6 };
   const chartW = w - padding.left - padding.right;
   const chartH = h - padding.top - padding.bottom;
   const maxAbs = Math.max(1, ...data.map(v => Math.abs(v)));
@@ -250,7 +252,7 @@ function drawBarChart(canvas, labels, data) {
   const scale = (chartH / 2) / maxAbs;
   const n = Math.max(data.length, 1);
   const gap = chartW / n;
-  const barWidth = Math.max(gap * 0.55, 6);
+  const barWidth = Math.max(gap * 0.55, 4);
 
   ctx.strokeStyle = '#d6d3d1';
   ctx.lineWidth = 1;
@@ -259,29 +261,41 @@ function drawBarChart(canvas, labels, data) {
   ctx.lineTo(w - padding.right, zeroY);
   ctx.stroke();
 
-  ctx.font = '10px -apple-system, sans-serif';
-  ctx.textAlign = 'center';
+  const fontSize = narrow ? 10 : 11;
+  ctx.font = fontSize + 'px -apple-system, sans-serif';
+  const maxLabelChars = narrow ? 6 : 8;
+
   data.forEach((v, i) => {
     const x = padding.left + gap * i + (gap - barWidth) / 2;
     const barH = Math.abs(v) * scale;
     const y = v >= 0 ? zeroY - barH : zeroY;
     ctx.fillStyle = v >= 0 ? '#15803d' : '#b91c1c';
     ctx.fillRect(x, y, barWidth, Math.max(barH, 1));
+
+    const rawLabel = labels[i] || '';
+    const label = rawLabel.length > maxLabelChars ? rawLabel.slice(0, maxLabelChars - 1) + '…' : rawLabel;
+    ctx.save();
+    ctx.translate(x + barWidth / 2, h - padding.bottom + 8);
+    ctx.rotate(-Math.PI / 4); // -45deg so labels fan out and don't overlap
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'middle';
     ctx.fillStyle = '#2b2b28';
-    const label = labels[i] && labels[i].length > 6 ? labels[i].slice(0, 5) + '…' : (labels[i] || '');
-    ctx.fillText(label, x + barWidth / 2, h - padding.bottom + 14);
+    ctx.fillText(label, 0, 0);
+    ctx.restore();
   });
 }
 
 function propertyPL(p) {
   const loan = STATE.loans.find(l => l.property_id === p.id);
   const myDeps = STATE.deps.filter(d => d.property_id === p.id);
+  const taxExpense = STATE.expenses.find(e => e.property_id === p.id && e.category === '固定資産税');
   const annualRent = Number(p.monthly_rent || 0) * 12;
   const annualDebtService = loan ? Number(loan.monthly_payment || 0) * 12 : 0;
   const annualInterest = loan ? Number(loan.balance || 0) * Number(loan.interest_rate || 0) : 0;
   const annualDep = myDeps.reduce((a, x) => a + depAtYear(x, CURRENT_FY).annual, 0);
-  const simpleCf = annualRent - annualDebtService;
-  return { p, loan, annualRent, annualDebtService, annualInterest, annualDep, simpleCf };
+  const annualTax = taxExpense ? Number(taxExpense.monthly_amount || 0) * 12 : 0;
+  const simpleCf = annualRent - annualDebtService - annualTax;
+  return { p, loan, taxExpense, annualRent, annualDebtService, annualInterest, annualDep, annualTax, simpleCf };
 }
 
 function renderPropertyPL() {
@@ -297,8 +311,9 @@ function renderPropertyPL() {
       <div class="pl-row"><span>年間家賃</span><span>${yen(r.annualRent)}</span></div>
       <div class="pl-row"><span>年間返済(元利)</span><span>${r.loan ? yen(r.annualDebtService) : 'ローンなし'}</span></div>
       <div class="pl-row"><span>うち年間利息(概算)</span><span>${r.loan ? yen(r.annualInterest) : '-'}</span></div>
+      <div class="pl-row"><span>年間固定資産税</span><span>${yen(r.annualTax)}</span></div>
       <div class="pl-row"><span>年間減価償却</span><span>${yen(r.annualDep)}</span></div>
-      <div class="pl-row cf-line ${r.simpleCf >= 0 ? 'pos' : 'neg'}"><span>簡易CF(家賃-返済)</span><span>${yenSigned(r.simpleCf)}</span></div>
+      <div class="pl-row cf-line ${r.simpleCf >= 0 ? 'pos' : 'neg'}"><span>簡易CF(家賃-返済-固定資産税)</span><span>${yenSigned(r.simpleCf)}</span></div>
     </div>
   `).join('');
 
@@ -313,7 +328,9 @@ function renderProperties() {
   body.innerHTML = STATE.properties.map(p => {
     const loan = STATE.loans.find(l => l.property_id === p.id);
     const myDeps = STATE.deps.filter(d => d.property_id === p.id);
+    const taxExpense = STATE.expenses.find(e => e.property_id === p.id && e.category === '固定資産税');
     const bookValueNow = myDeps.reduce((a, x) => a + depAtYear(x, CURRENT_FY).bookValue, 0);
+    const annualTax = taxExpense ? Math.round(Number(taxExpense.monthly_amount || 0) * 12) : '';
     return `<tr data-id="${p.id}">
       <td class="l">${p.name}</td>
       <td class="l">${p.category}</td>
@@ -323,8 +340,9 @@ function renderProperties() {
       <td><input type="number" class="f-balance" value="${loan ? loan.balance : ''}" ${loan ? '' : 'disabled'}></td>
       <td><input type="number" step="0.001" class="f-rate" value="${loan ? (loan.interest_rate*100).toFixed(3) : ''}" ${loan ? '' : 'disabled'}></td>
       <td><input type="date" class="f-fixed" value="${loan ? loan.fixed_until : ''}" ${loan ? '' : 'disabled'}></td>
+      <td><input type="number" class="f-tax" value="${annualTax}" ${taxExpense ? '' : 'disabled'}></td>
       <td>${yen(bookValueNow)}</td>
-      <td class="row-actions"><button class="save-btn" data-loanid="${loan ? loan.id : ''}">保存</button></td>
+      <td class="row-actions"><button class="save-btn" data-loanid="${loan ? loan.id : ''}" data-taxid="${taxExpense ? taxExpense.id : ''}">保存</button></td>
     </tr>`;
   }).join('');
 
@@ -333,6 +351,7 @@ function renderProperties() {
       const tr = e.target.closest('tr');
       const id = tr.dataset.id;
       const loanId = btn.dataset.loanid;
+      const taxId = btn.dataset.taxid;
       const rent = Number(tr.querySelector('.f-rent').value || 0);
       const occupied = tr.querySelector('.f-occupied').checked;
       const forSale = tr.querySelector('.f-forsale').checked;
@@ -348,6 +367,13 @@ function renderProperties() {
           await patchRow('loans', loanId, { balance, interest_rate: rate, fixed_until: fixed });
           const l = STATE.loans.find(x => x.id === loanId);
           if (l) { l.balance = balance; l.interest_rate = rate; l.fixed_until = fixed; }
+        }
+        if (taxId) {
+          const annualTax = Number(tr.querySelector('.f-tax').value || 0);
+          const monthlyTax = Math.round((annualTax / 12) * 100) / 100;
+          await patchRow('expenses', taxId, { monthly_amount: monthlyTax });
+          const ex = STATE.expenses.find(x => x.id === taxId);
+          if (ex) { ex.monthly_amount = monthlyTax; }
         }
         renderSummary();
         renderPropertyPL();
