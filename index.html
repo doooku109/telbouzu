@@ -1,0 +1,445 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>不動産投資 判断ダッシュボード</title>
+<style>
+  :root { color-scheme: light; }
+  * { box-sizing: border-box; }
+  body {
+    font-family: -apple-system, "Hiragino Kaku Gothic ProN", "Yu Gothic", sans-serif;
+    background: #f7f7f5; color: #2b2b28; margin: 0; padding: 16px; font-size: 14px;
+  }
+  h1 { font-size: 19px; margin: 0 0 4px; }
+  h2 { font-size: 15px; margin: 24px 0 8px; border-left: 4px solid #b45309; padding-left: 8px; }
+  .sub { color: #78716c; font-size: 12px; margin-bottom: 12px; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px,1fr)); gap: 8px; }
+  .card { background: #fff; border: 1px solid #e7e5e4; border-radius: 8px; padding: 10px 12px; }
+  .card .label { font-size: 11px; color: #78716c; }
+  .card .value { font-size: 17px; font-weight: 600; margin-top: 2px; }
+  .card .value.neg { color: #b91c1c; }
+  .card .value.pos { color: #15803d; }
+  table { width: 100%; border-collapse: collapse; background: #fff; border-radius: 8px; overflow: hidden; font-size: 13px; }
+  th, td { border-bottom: 1px solid #e7e5e4; padding: 6px 8px; text-align: right; }
+  th { background: #f0efec; text-align: right; font-weight: 600; }
+  td.l, th.l { text-align: left; }
+  input[type=number], input[type=text], input[type=date] {
+    width: 100%; border: 1px solid #d6d3d1; border-radius: 4px; padding: 3px 5px; font-size: 12px;
+  }
+  input[type=checkbox] { transform: scale(1.1); }
+  button {
+    background: #b45309; color: #fff; border: none; border-radius: 6px; padding: 6px 12px;
+    font-size: 13px; cursor: pointer;
+  }
+  button.secondary { background: #57534e; }
+  button:disabled { background: #d6d3d1; cursor: default; }
+  .row-actions { display: flex; gap: 6px; justify-content: flex-end; }
+  .panel { background: #fff; border: 1px solid #e7e5e4; border-radius: 8px; padding: 14px; }
+  .flex { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .note { font-size: 11px; color: #a8a29e; margin-top: 6px; }
+  .loading { color: #78716c; font-size: 12px; }
+  select { padding: 4px; border-radius: 4px; border: 1px solid #d6d3d1; }
+  .log-item { border-bottom: 1px dashed #e7e5e4; padding: 6px 0; font-size: 12px; }
+  .log-item .ts { color: #a8a29e; }
+  .pl-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px,1fr)); gap: 10px; }
+  .pl-card { background: #fff; border: 1px solid #e7e5e4; border-radius: 8px; padding: 12px 14px; }
+  .pl-card .pname { font-weight: 700; font-size: 14px; margin-bottom: 6px; }
+  .pl-card .pcat { font-size: 11px; color: #78716c; margin-bottom: 8px; }
+  .pl-card .pl-row { display: flex; justify-content: space-between; font-size: 12.5px; padding: 2px 0; }
+  .pl-card .pl-row span:first-child { color: #78716c; }
+  .pl-card .cf-line { border-top: 1px solid #e7e5e4; margin-top: 6px; padding-top: 6px; font-weight: 700; }
+  .pl-card .cf-line.pos { color: #15803d; }
+  .pl-card .cf-line.neg { color: #b91c1c; }
+  .badge { display:inline-block; font-size:10px; padding:1px 6px; border-radius:10px; margin-left:6px; }
+  .badge.sale { background:#fee2e2; color:#991b1b; }
+  .badge.vacant { background:#fef3c7; color:#92400e; }
+  table { display: block; overflow-x: auto; white-space: nowrap; }
+  @media (min-width: 900px) { table { display: table; white-space: normal; } }
+  #cfChart { width: 100%; height: 100%; display: block; }
+</style>
+</head>
+<body>
+
+<h1>不動産投資 判断ダッシュボード</h1>
+<div class="sub" id="asOfNote">読み込み中...</div>
+<div id="debugBanner" style="display:none; background:#fef2f2; border:1px solid #fecaca; color:#991b1b; border-radius:8px; padding:10px 12px; font-size:12px; margin-bottom:12px; white-space:pre-wrap;"></div>
+
+<h2>ポートフォリオ全体サマリー（税引後まで概算）</h2>
+<div class="cards" id="summaryCards"><div class="loading">計算中...</div></div>
+
+<h2>物件別の収支・キャッシュフロー</h2>
+<div class="panel">
+  <div style="height:260px;"><canvas id="cfChart"></canvas></div>
+</div>
+<div class="pl-cards" id="propertyPlCards" style="margin-top:10px;"></div>
+<div class="note">簡易キャッシュフロー = 年間家賃 − 年間返済(元利)。共通経費・法人税は物件ごとに按分していないため、ポートフォリオ全体の手残りは上のサマリーを参照してください。</div>
+
+<h2>金利上昇シナリオ（3本のローンが新金利になった場合の影響）</h2>
+<table id="rateTable"><thead><tr><th class="l">シナリオ</th><th>追加利息/年</th><th>課税所得(概算)</th><th>法人税等(概算)</th><th>税引後CF(概算)</th></tr></thead><tbody></tbody></table>
+
+<h2>減価償却の推移と税負担（償却が減ると税金が増える様子）</h2>
+<table id="depTable"><thead><tr><th class="l">時点</th><th>年間償却シールド</th><th>課税所得(概算)</th><th>法人税等(概算)</th><th>税引後CF(概算)</th></tr></thead><tbody></tbody></table>
+<div class="note">家賃・支払利息・経費は現在の水準のまま固定した簡易試算です。実際は空室や金利変動と重なる可能性があります。</div>
+
+<h2>物件一覧（数値を編集して保存できます）</h2>
+<table id="propTable"><thead><tr>
+  <th class="l">物件名</th><th class="l">区分</th><th>月額家賃</th><th>稼働</th><th>売却検討</th>
+  <th>借入残高</th><th>金利%</th><th>固定終了</th><th>償却簿価(自動)</th><th></th>
+</tr></thead><tbody id="propBody"></tbody></table>
+
+<h2>個別物件の売却シミュレーション</h2>
+<div class="panel">
+  <div class="flex">
+    <label>対象物件
+      <select id="saleProp"></select>
+    </label>
+    <label>想定売却価格(円)<input type="number" id="salePrice" style="width:140px"></label>
+    <label>土地の簿価(円)<input type="number" id="landBook" value="0" style="width:120px"></label>
+    <label>諸費用率(%)<input type="number" id="saleCostRate" value="4" style="width:60px"></label>
+    <button id="calcSaleBtn">試算する</button>
+  </div>
+  <div id="saleResult" style="margin-top:10px;"></div>
+  <div class="note">土地の簿価が不明な場合は0のままだと譲渡益が過大に出ます。法人の売却益は分離課税ではなく通常の法人所得に合算されます。</div>
+</div>
+
+<h2>AI診断ログ</h2>
+<div class="panel">
+  <div class="note" style="margin-top:0;">AIによる新規診断はデスクトップのCowork版ダッシュボードから実行してください。ここでは過去の診断結果を閲覧できます。</div>
+  <div id="aiLog" style="margin-top:10px;"></div>
+</div>
+
+<div class="note" style="margin-top:20px;">
+  本ツールは簡易モデルによる概算であり、税務・投資助言ではありません。実際の意思決定の前に税理士・不動産専門家にご確認ください。このURLを知っている人は誰でも閲覧・編集できるため、共有先にはご注意ください。
+</div>
+
+<script>
+const SUPABASE_URL = 'https://bttmbgdjlcguqfbdcmym.supabase.co';
+const ANON_KEY = 'sb_publishable_V2PgNxQFOkiHy6QRJ-BKXQ_ySk3JTwI';
+
+async function fetchDashboard() {
+  const res = await fetch(`${SUPABASE_URL}/rest/v1/rpc/get_dashboard_data`, {
+    method: 'POST',
+    headers: { apikey: ANON_KEY, Authorization: `Bearer ${ANON_KEY}`, 'Content-Type': 'application/json' },
+    body: '{}',
+  });
+  if (!res.ok) throw new Error('取得失敗: HTTP ' + res.status + ' ' + (await res.text()).slice(0,200));
+  return res.json();
+}
+
+async function patchRow(table, id, patch) {
+  const res = await fetch(`${SUPABASE_URL}/rest/v1/${table}?id=eq.${id}`, {
+    method: 'PATCH',
+    headers: { apikey: ANON_KEY, Authorization: `Bearer ${ANON_KEY}`, 'Content-Type': 'application/json', Prefer: 'return=minimal' },
+    body: JSON.stringify(patch),
+  });
+  if (!res.ok) throw new Error('保存失敗: HTTP ' + res.status + ' ' + (await res.text()).slice(0,200));
+}
+
+function yen(n) {
+  n = Math.round(Number(n) || 0);
+  return n.toLocaleString('ja-JP') + '円';
+}
+function yenSigned(n) {
+  n = Math.round(Number(n) || 0);
+  return (n >= 0 ? '+' : '') + n.toLocaleString('ja-JP') + '円';
+}
+
+// fiscal year: starts Feb. Jan belongs to previous fiscal year.
+function fiscalYearOf(date) {
+  const m = date.getMonth();
+  const y = date.getFullYear();
+  return m === 0 ? y - 1 : y;
+}
+const TODAY = new Date();
+const CURRENT_FY = fiscalYearOf(TODAY);
+
+let STATE = { properties: [], loans: [], deps: [], expenses: [], settings: null, aiLog: [] };
+
+function computeTax(taxableIncome, s) {
+  if (taxableIncome <= 0) return 0;
+  if (taxableIncome <= s.threshold) return taxableIncome * s.lowRate;
+  return s.threshold * s.lowRate + (taxableIncome - s.threshold) * s.highRate;
+}
+
+function depAtYear(asset, fy) {
+  if (fy >= asset.depreciation_end_fiscal_year) return { annual: 0, bookValue: 0 };
+  const recordedFy = fiscalYearOf(new Date(asset.book_value_as_of));
+  const yearsFromRecorded = fy - recordedFy;
+  const bv = Math.max(Number(asset.book_value) - Number(asset.annual_depreciation) * yearsFromRecorded, 0);
+  return { annual: Number(asset.annual_depreciation), bookValue: bv };
+}
+
+function totals(fy) {
+  const p = STATE.properties, l = STATE.loans, d = STATE.deps, s = STATE.settings;
+  const annualRent = p.reduce((a, x) => a + Number(x.monthly_rent || 0), 0) * 12;
+  const totalBalance = l.reduce((a, x) => a + Number(x.balance || 0), 0);
+  const annualInterest = l.reduce((a, x) => a + Number(x.balance || 0) * Number(x.interest_rate || 0), 0);
+  const annualDebtService = l.reduce((a, x) => a + Number(x.monthly_payment || 0), 0) * 12;
+  const annualExpenses = STATE.expenses.reduce((a, x) => a + Number(x.monthly_amount || 0), 0) * 12;
+  const annualDep = d.reduce((a, x) => a + depAtYear(x, fy).annual, 0);
+  const cfPreTax = annualRent - annualDebtService - annualExpenses;
+  const taxableIncome = annualRent - annualExpenses - annualInterest - annualDep;
+  const tax = computeTax(taxableIncome, s);
+  const cfAfterTax = cfPreTax - tax;
+  return { annualRent, totalBalance, annualInterest, annualDebtService, annualExpenses, annualDep, cfPreTax, taxableIncome, tax, cfAfterTax };
+}
+
+function renderSummary() {
+  const t = totals(CURRENT_FY);
+  const el = document.getElementById('summaryCards');
+  const cards = [
+    ['年間家賃収入', yen(t.annualRent), ''],
+    ['借入残高合計', yen(t.totalBalance), ''],
+    ['年間返済額(元利)', yen(t.annualDebtService), ''],
+    ['年間支払利息(概算)', yen(t.annualInterest), ''],
+    ['年間減価償却', yen(t.annualDep), ''],
+    ['課税所得(概算)', yen(t.taxableIncome), ''],
+    ['法人税等(概算)', yen(t.tax), 'neg'],
+    ['税引後キャッシュフロー(概算)', yen(t.cfAfterTax), 'pos'],
+  ];
+  el.innerHTML = cards.map(c => `<div class="card"><div class="label">${c[0]}</div><div class="value ${c[2]}">${c[1]}</div></div>`).join('');
+  document.getElementById('asOfNote').textContent =
+    `現在の会計年度 ${CURRENT_FY}年2月期を基準に計算（${TODAY.toLocaleDateString('ja-JP')}時点）`;
+}
+
+function renderRateScenarios() {
+  const t = totals(CURRENT_FY);
+  const scenarios = (STATE.settings.rate_shock_scenarios || [0.005, 0.01, 0.02]);
+  const rows = scenarios.map(shock => {
+    const extraInterest = t.totalBalance * shock;
+    const newTaxable = t.taxableIncome - extraInterest;
+    const newTax = computeTax(newTaxable, STATE.settings);
+    const newCf = (t.cfPreTax - extraInterest) - newTax;
+    return `<tr><td class="l">+${(shock*100).toFixed(1)}%</td><td>${yenSigned(-extraInterest)}</td><td>${yen(newTaxable)}</td><td>${yen(newTax)}</td><td>${yen(newCf)}</td></tr>`;
+  }).join('');
+  document.querySelector('#rateTable tbody').innerHTML = rows;
+}
+
+function renderDepreciationTimeline() {
+  const milestones = [CURRENT_FY, 2029, 2031, 2035].filter((v, i, a) => a.indexOf(v) === i && v >= CURRENT_FY);
+  const rows = milestones.map(fy => {
+    const t = totals(fy);
+    const label = fy === CURRENT_FY ? `現在(${fy})` : `${fy}年`;
+    return `<tr><td class="l">${label}</td><td>${yen(t.annualDep)}</td><td>${yen(t.taxableIncome)}</td><td>${yen(t.tax)}</td><td>${yen(t.cfAfterTax)}</td></tr>`;
+  }).join('');
+  document.querySelector('#depTable tbody').innerHTML = rows;
+}
+
+function drawBarChart(canvas, labels, data) {
+  const dpr = window.devicePixelRatio || 1;
+  const rect = canvas.getBoundingClientRect();
+  const w = rect.width || 600, h = rect.height || 240;
+  canvas.width = w * dpr;
+  canvas.height = h * dpr;
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  const padding = { top: 10, right: 10, bottom: 34, left: 10 };
+  const chartW = w - padding.left - padding.right;
+  const chartH = h - padding.top - padding.bottom;
+  const maxAbs = Math.max(1, ...data.map(v => Math.abs(v)));
+  const zeroY = padding.top + chartH / 2;
+  const scale = (chartH / 2) / maxAbs;
+  const n = Math.max(data.length, 1);
+  const gap = chartW / n;
+  const barWidth = Math.max(gap * 0.55, 6);
+
+  ctx.strokeStyle = '#d6d3d1';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(padding.left, zeroY);
+  ctx.lineTo(w - padding.right, zeroY);
+  ctx.stroke();
+
+  ctx.font = '10px -apple-system, sans-serif';
+  ctx.textAlign = 'center';
+  data.forEach((v, i) => {
+    const x = padding.left + gap * i + (gap - barWidth) / 2;
+    const barH = Math.abs(v) * scale;
+    const y = v >= 0 ? zeroY - barH : zeroY;
+    ctx.fillStyle = v >= 0 ? '#15803d' : '#b91c1c';
+    ctx.fillRect(x, y, barWidth, Math.max(barH, 1));
+    ctx.fillStyle = '#2b2b28';
+    const label = labels[i] && labels[i].length > 6 ? labels[i].slice(0, 5) + '…' : (labels[i] || '');
+    ctx.fillText(label, x + barWidth / 2, h - padding.bottom + 14);
+  });
+}
+
+function propertyPL(p) {
+  const loan = STATE.loans.find(l => l.property_id === p.id);
+  const myDeps = STATE.deps.filter(d => d.property_id === p.id);
+  const annualRent = Number(p.monthly_rent || 0) * 12;
+  const annualDebtService = loan ? Number(loan.monthly_payment || 0) * 12 : 0;
+  const annualInterest = loan ? Number(loan.balance || 0) * Number(loan.interest_rate || 0) : 0;
+  const annualDep = myDeps.reduce((a, x) => a + depAtYear(x, CURRENT_FY).annual, 0);
+  const simpleCf = annualRent - annualDebtService;
+  return { p, loan, annualRent, annualDebtService, annualInterest, annualDep, simpleCf };
+}
+
+function renderPropertyPL() {
+  const rows = STATE.properties.map(propertyPL).sort((a, b) => b.annualRent - a.annualRent);
+  const cardsEl = document.getElementById('propertyPlCards');
+  cardsEl.innerHTML = rows.map(r => `
+    <div class="pl-card">
+      <div class="pname">${r.p.name}
+        ${r.p.for_sale ? '<span class="badge sale">売却検討</span>' : ''}
+        ${!r.p.occupied ? '<span class="badge vacant">空室/未稼働</span>' : ''}
+      </div>
+      <div class="pcat">${r.p.category}${r.p.built_year ? ' ・築' + (CURRENT_FY - r.p.built_year) + '年目安' : ''}</div>
+      <div class="pl-row"><span>年間家賃</span><span>${yen(r.annualRent)}</span></div>
+      <div class="pl-row"><span>年間返済(元利)</span><span>${r.loan ? yen(r.annualDebtService) : 'ローンなし'}</span></div>
+      <div class="pl-row"><span>うち年間利息(概算)</span><span>${r.loan ? yen(r.annualInterest) : '-'}</span></div>
+      <div class="pl-row"><span>年間減価償却</span><span>${yen(r.annualDep)}</span></div>
+      <div class="pl-row cf-line ${r.simpleCf >= 0 ? 'pos' : 'neg'}"><span>簡易CF(家賃-返済)</span><span>${yenSigned(r.simpleCf)}</span></div>
+    </div>
+  `).join('');
+
+  const canvas = document.getElementById('cfChart');
+  const labels = rows.map(r => r.p.name);
+  const data = rows.map(r => Math.round(r.simpleCf));
+  drawBarChart(canvas, labels, data);
+}
+
+function renderProperties() {
+  const body = document.getElementById('propBody');
+  body.innerHTML = STATE.properties.map(p => {
+    const loan = STATE.loans.find(l => l.property_id === p.id);
+    const myDeps = STATE.deps.filter(d => d.property_id === p.id);
+    const bookValueNow = myDeps.reduce((a, x) => a + depAtYear(x, CURRENT_FY).bookValue, 0);
+    return `<tr data-id="${p.id}">
+      <td class="l">${p.name}</td>
+      <td class="l">${p.category}</td>
+      <td><input type="number" class="f-rent" value="${p.monthly_rent}"></td>
+      <td><input type="checkbox" class="f-occupied" ${p.occupied ? 'checked' : ''}></td>
+      <td><input type="checkbox" class="f-forsale" ${p.for_sale ? 'checked' : ''}></td>
+      <td><input type="number" class="f-balance" value="${loan ? loan.balance : ''}" ${loan ? '' : 'disabled'}></td>
+      <td><input type="number" step="0.001" class="f-rate" value="${loan ? (loan.interest_rate*100).toFixed(3) : ''}" ${loan ? '' : 'disabled'}></td>
+      <td><input type="date" class="f-fixed" value="${loan ? loan.fixed_until : ''}" ${loan ? '' : 'disabled'}></td>
+      <td>${yen(bookValueNow)}</td>
+      <td class="row-actions"><button class="save-btn" data-loanid="${loan ? loan.id : ''}">保存</button></td>
+    </tr>`;
+  }).join('');
+
+  body.querySelectorAll('.save-btn').forEach(btn => {
+    btn.addEventListener('click', async (e) => {
+      const tr = e.target.closest('tr');
+      const id = tr.dataset.id;
+      const loanId = btn.dataset.loanid;
+      const rent = Number(tr.querySelector('.f-rent').value || 0);
+      const occupied = tr.querySelector('.f-occupied').checked;
+      const forSale = tr.querySelector('.f-forsale').checked;
+      btn.disabled = true; btn.textContent = '保存中...';
+      try {
+        await patchRow('properties', id, { monthly_rent: rent, occupied, for_sale: forSale });
+        const p = STATE.properties.find(x => x.id === id);
+        if (p) { p.monthly_rent = rent; p.occupied = occupied; p.for_sale = forSale; }
+        if (loanId) {
+          const balance = Number(tr.querySelector('.f-balance').value || 0);
+          const rate = Number(tr.querySelector('.f-rate').value || 0) / 100;
+          const fixed = tr.querySelector('.f-fixed').value || null;
+          await patchRow('loans', loanId, { balance, interest_rate: rate, fixed_until: fixed });
+          const l = STATE.loans.find(x => x.id === loanId);
+          if (l) { l.balance = balance; l.interest_rate = rate; l.fixed_until = fixed; }
+        }
+        renderSummary();
+        renderPropertyPL();
+        renderRateScenarios();
+        renderDepreciationTimeline();
+        renderProperties();
+      } catch (err) {
+        alert('保存に失敗しました: ' + err.message);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  });
+}
+
+function populateSaleDropdown() {
+  const sel = document.getElementById('saleProp');
+  sel.innerHTML = STATE.properties.map(p => `<option value="${p.id}">${p.name}</option>`).join('');
+}
+
+function calcSale() {
+  const propId = document.getElementById('saleProp').value;
+  const salePrice = Number(document.getElementById('salePrice').value || 0);
+  const landBook = Number(document.getElementById('landBook').value || 0);
+  const costRate = Number(document.getElementById('saleCostRate').value || 0) / 100;
+  const p = STATE.properties.find(x => x.id === propId);
+  const loan = STATE.loans.find(l => l.property_id === propId);
+  const myDeps = STATE.deps.filter(d => d.property_id === propId);
+  const buildingBook = myDeps.reduce((a, x) => a + depAtYear(x, CURRENT_FY).bookValue, 0);
+  const sellingCost = salePrice * costRate;
+  const gain = salePrice - buildingBook - landBook - sellingCost;
+  const t = totals(CURRENT_FY);
+  const taxWithout = computeTax(t.taxableIncome, STATE.settings);
+  const taxWith = computeTax(t.taxableIncome + Math.max(gain, 0), STATE.settings);
+  const extraTax = taxWith - taxWithout;
+  const loanPayoff = loan ? Number(loan.balance) : 0;
+  const netProceeds = salePrice - sellingCost - loanPayoff - extraTax;
+  const annualRent_p = Number(p.monthly_rent) * 12;
+  const annualDebtService_p = loan ? Number(loan.monthly_payment) * 12 : 0;
+  const holdCfPerYear = annualRent_p - annualDebtService_p;
+
+  document.getElementById('saleResult').innerHTML = `
+    <table>
+      <tr><td class="l">建物簿価(自動計算・現在)</td><td>${yen(buildingBook)}</td></tr>
+      <tr><td class="l">土地簿価(入力値)</td><td>${yen(landBook)}</td></tr>
+      <tr><td class="l">諸費用(${(costRate*100).toFixed(1)}%)</td><td>${yen(sellingCost)}</td></tr>
+      <tr><td class="l">譲渡益(概算)</td><td>${yen(gain)}</td></tr>
+      <tr><td class="l">売却年の追加法人税等(概算)</td><td>${yen(extraTax)}</td></tr>
+      <tr><td class="l">借入完済額</td><td>${yen(loanPayoff)}</td></tr>
+      <tr><td class="l"><b>売却時の手取り(概算)</b></td><td><b>${yen(netProceeds)}</b></td></tr>
+      <tr><td class="l">(参考)保有継続なら年間キャッシュフロー</td><td>${yen(holdCfPerYear)}(税引前・簡易)</td></tr>
+    </table>
+    <div class="note">この物件のみの簡易試算です。全社の他物件・経費配分は含みません。</div>
+  `;
+}
+
+function renderAiLog() {
+  document.getElementById('aiLog').innerHTML = (STATE.aiLog || []).map(r =>
+    `<div class="log-item"><span class="ts">${new Date(r.created_at).toLocaleString('ja-JP')}</span><div>${r.comment}</div></div>`
+  ).join('') || '<div class="note">まだ診断履歴はありません。</div>';
+}
+
+function applyCombined(combined) {
+  STATE.properties = combined.properties || [];
+  STATE.loans = combined.loans || [];
+  STATE.deps = combined.deps || [];
+  STATE.expenses = combined.expenses || [];
+  STATE.aiLog = combined.ai_log || [];
+  const s = combined.settings || {};
+  STATE.settings = {
+    lowRate: Number(s.low_tax_rate ?? 0.23),
+    highRate: Number(s.high_tax_rate ?? 0.3358),
+    threshold: Number(s.tax_bracket_threshold ?? 8000000),
+    rate_shock_scenarios: s.rate_shock_scenarios || [0.005, 0.01, 0.02],
+  };
+}
+
+async function loadAll() {
+  const banner = document.getElementById('debugBanner');
+  try {
+    const combined = await fetchDashboard();
+    banner.style.display = 'none';
+    applyCombined(combined);
+    renderSummary();
+    renderPropertyPL();
+    renderRateScenarios();
+    renderDepreciationTimeline();
+    renderProperties();
+    renderAiLog();
+    populateSaleDropdown();
+  } catch (err) {
+    banner.style.display = 'block';
+    banner.textContent = '読み込み中にエラーが発生しました: ' + err.message;
+  }
+}
+
+document.getElementById('calcSaleBtn').addEventListener('click', calcSale);
+
+loadAll();
+</script>
+</body>
+</html>
