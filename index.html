@@ -80,7 +80,7 @@
   <div style="height:300px;"><canvas id="cfChart"></canvas></div>
 </div>
 <div class="pl-cards" id="propertyPlCards" style="margin-top:10px;"></div>
-<div class="note">簡易キャッシュフロー = 年間家賃 − 年間返済(元利)。共通経費・法人税は物件ごとに按分していないため、ポートフォリオ全体の手残りは上のサマリーを参照してください。</div>
+<div class="note">税引後CF = 年間家賃 − 共通経費按分 − 年間返済(元利) − 固定資産税 − 法人税(按分)。共通経費(管理費・修繕積立)は家賃比で按分した概算値です。法人税は、まず各物件の「家賃−共通経費按分−利息−固定資産税−減価償却」で黒字/赤字を判定し、黒字の物件だけで全社の法人税額をその黒字額に比例配分しています(赤字物件の法人税負担は0円。ただしその赤字は既に全社の税額計算全体を軽減済みです)。按分合計は必ずサマリーの法人税等と一致します。正式な税務上の物件別損益ではありません。</div>
 
 <h2>金利上昇シナリオ（3本のローンが新金利になった場合の影響）</h2>
 <table id="rateTable"><thead><tr><th class="l">シナリオ</th><th>追加利息/年</th><th>課税所得(概算)</th><th>法人税等(概算)</th><th>税引後CF(概算)</th></tr></thead><tbody></tbody></table>
@@ -183,13 +183,15 @@ function totals(fy) {
   const totalBalance = l.reduce((a, x) => a + Number(x.balance || 0), 0);
   const annualInterest = l.reduce((a, x) => a + Number(x.balance || 0) * Number(x.interest_rate || 0), 0);
   const annualDebtService = l.reduce((a, x) => a + Number(x.monthly_payment || 0), 0) * 12;
-  const annualExpenses = STATE.expenses.reduce((a, x) => a + Number(x.monthly_amount || 0), 0) * 12;
+  const annualOpex = STATE.expenses.filter(x => !x.property_id).reduce((a, x) => a + Number(x.monthly_amount || 0), 0) * 12;
+  const annualPropertyTax = STATE.expenses.filter(x => x.property_id).reduce((a, x) => a + Number(x.monthly_amount || 0), 0) * 12;
+  const annualExpenses = annualOpex + annualPropertyTax;
   const annualDep = d.reduce((a, x) => a + depAtYear(x, fy).annual, 0);
   const cfPreTax = annualRent - annualDebtService - annualExpenses;
   const taxableIncome = annualRent - annualExpenses - annualInterest - annualDep;
   const tax = computeTax(taxableIncome, s);
   const cfAfterTax = cfPreTax - tax;
-  return { annualRent, totalBalance, annualInterest, annualDebtService, annualExpenses, annualDep, cfPreTax, taxableIncome, tax, cfAfterTax };
+  return { annualRent, totalBalance, annualInterest, annualDebtService, annualOpex, annualPropertyTax, annualExpenses, annualDep, cfPreTax, taxableIncome, tax, cfAfterTax };
 }
 
 function renderSummary() {
@@ -285,7 +287,7 @@ function drawBarChart(canvas, labels, data) {
   });
 }
 
-function propertyPL(p) {
+function propertyPLBase(p, t) {
   const loan = STATE.loans.find(l => l.property_id === p.id);
   const myDeps = STATE.deps.filter(d => d.property_id === p.id);
   const taxExpense = STATE.expenses.find(e => e.property_id === p.id && e.category === '固定資産税');
@@ -294,12 +296,32 @@ function propertyPL(p) {
   const annualInterest = loan ? Number(loan.balance || 0) * Number(loan.interest_rate || 0) : 0;
   const annualDep = myDeps.reduce((a, x) => a + depAtYear(x, CURRENT_FY).annual, 0);
   const annualTax = taxExpense ? Number(taxExpense.monthly_amount || 0) * 12 : 0;
-  const simpleCf = annualRent - annualDebtService - annualTax;
-  return { p, loan, taxExpense, annualRent, annualDebtService, annualInterest, annualDep, annualTax, simpleCf };
+
+  // 共通経費(管理費・修繕積立など、物件に紐付いていない経費)は家賃比で按分した概算
+  const opexShare = t.annualRent > 0 ? t.annualOpex * (annualRent / t.annualRent) : 0;
+
+  // この物件の課税所得への寄与分(家賃 - 按分後共通経費 - 利息 - 固定資産税 - 減価償却)
+  const taxableContribution = annualRent - opexShare - annualInterest - annualTax - annualDep;
+  const simpleCf = annualRent - annualDebtService - annualTax; // 参考: 税引前・共通経費按分前の簡易CF
+
+  return { p, loan, taxExpense, annualRent, annualDebtService, annualInterest, annualDep, annualTax, opexShare, taxableContribution, simpleCf };
+}
+
+function propertyPLRows(t) {
+  const rows = STATE.properties.map(p => propertyPLBase(p, t));
+  // 黒字(課税所得への寄与がプラス)の物件だけで、全社の法人税額をその黒字額に比例配分する。
+  // 赤字物件の法人税負担は0円(その赤字は既に全社の税額計算全体を軽減済みのため、二重計上を避ける)。
+  const sumPositive = rows.reduce((a, r) => a + Math.max(r.taxableContribution, 0), 0);
+  rows.forEach(r => {
+    r.allocatedTax = (r.taxableContribution > 0 && sumPositive > 0) ? t.tax * (r.taxableContribution / sumPositive) : 0;
+    r.cfAfterTax = r.annualRent - r.opexShare - r.annualDebtService - r.annualTax - r.allocatedTax;
+  });
+  return rows;
 }
 
 function renderPropertyPL() {
-  const rows = STATE.properties.map(propertyPL).sort((a, b) => b.annualRent - a.annualRent);
+  const t = totals(CURRENT_FY);
+  const rows = propertyPLRows(t).sort((a, b) => b.annualRent - a.annualRent);
   const cardsEl = document.getElementById('propertyPlCards');
   cardsEl.innerHTML = rows.map(r => `
     <div class="pl-card">
@@ -312,14 +334,16 @@ function renderPropertyPL() {
       <div class="pl-row"><span>年間返済(元利)</span><span>${r.loan ? yen(r.annualDebtService) : 'ローンなし'}</span></div>
       <div class="pl-row"><span>うち年間利息(概算)</span><span>${r.loan ? yen(r.annualInterest) : '-'}</span></div>
       <div class="pl-row"><span>年間固定資産税</span><span>${yen(r.annualTax)}</span></div>
-      <div class="pl-row"><span>年間減価償却</span><span>${yen(r.annualDep)}</span></div>
-      <div class="pl-row cf-line ${r.simpleCf >= 0 ? 'pos' : 'neg'}"><span>簡易CF(家賃-返済-固定資産税)</span><span>${yenSigned(r.simpleCf)}</span></div>
+      <div class="pl-row"><span>共通経費按分(概算)</span><span>${yen(r.opexShare)}</span></div>
+      <div class="pl-row"><span>年間減価償却(税額計算用)</span><span>${yen(r.annualDep)}</span></div>
+      <div class="pl-row"><span>法人税(按分・概算)</span><span>${yenSigned(-r.allocatedTax)}</span></div>
+      <div class="pl-row cf-line ${r.cfAfterTax >= 0 ? 'pos' : 'neg'}"><span>税引後CF(概算)</span><span>${yenSigned(r.cfAfterTax)}</span></div>
     </div>
   `).join('');
 
   const canvas = document.getElementById('cfChart');
   const labels = rows.map(r => r.p.name);
-  const data = rows.map(r => Math.round(r.simpleCf));
+  const data = rows.map(r => Math.round(r.cfAfterTax));
   drawBarChart(canvas, labels, data);
 }
 
